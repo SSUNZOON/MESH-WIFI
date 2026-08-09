@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RBX 메시 릴레이</title>
+<script src="./mqtt.min.js"></script>
+<style>
+  :root {
+    color-scheme: light;
+    --blue: #2848c7;
+    --ink: #10162f;
+    --paper: #f3f6ff;
+    --orange: #ff5b35;
+    --green: #159b68;
+    --muted: #667099;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: var(--blue);
+    color: var(--ink);
+    font: 16px/1.45 "Segoe UI", Arial, sans-serif;
+  }
+  main { width: min(920px, calc(100% - 32px)); margin: 0 auto; padding: 28px 0 48px; }
+  header { display: flex; justify-content: space-between; align-items: center; color: white; margin-bottom: 18px; flex-wrap: wrap; gap: 10px; }
+  h1 { margin: 0; font: 900 clamp(22px, 5vw, 38px)/1 "Arial Black", Impact, sans-serif; letter-spacing: -.04em; }
+  #connection { padding: 7px 11px; border: 2px solid currentColor; border-radius: 999px; font: 700 12px/1 Consolas, monospace; color: white; }
+  #connection.online { color: #a9ffd9; }
+
+  .chain {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: clamp(20px, 5vw, 36px);
+    background: var(--paper);
+    border: 3px solid var(--ink);
+    border-radius: 26px;
+    box-shadow: 10px 10px 0 var(--ink);
+    flex-wrap: wrap;
+  }
+  .node {
+    min-width: 84px;
+    padding: 16px 10px;
+    text-align: center;
+    background: white;
+    border: 3px solid var(--ink);
+    border-radius: 15px;
+    font: 900 20px/1 "Arial Black", Impact, sans-serif;
+    transition: background .15s, transform .15s;
+  }
+  .node .sub { display: block; margin-top: 6px; font: 700 11px/1 Consolas, monospace; color: var(--muted); }
+  .node.hit { background: var(--orange); color: white; transform: translateY(-4px); }
+  .node.hit .sub { color: #ffe4da; }
+  .arrow { font: 900 22px/1 Arial, sans-serif; color: var(--muted); }
+
+  .section-head { display: flex; justify-content: space-between; align-items: baseline; margin: 32px 0 12px; color: white; }
+  .section-head h2 { margin: 0; font: 900 18px/1 "Arial Black", Impact, sans-serif; }
+  #eventCount { font: 700 12px/1 Consolas, monospace; }
+
+  #log { margin: 0; padding: 0; list-style: none; }
+  #log li {
+    padding: 12px 16px;
+    margin-bottom: 8px;
+    background: white;
+    border: 3px solid var(--ink);
+    border-radius: 12px;
+    box-shadow: 4px 4px 0 var(--ink);
+    font: 14px/1.5 Consolas, monospace;
+  }
+  #log li .path { font-weight: 800; color: var(--blue); }
+  #log li .msg { font-weight: 800; }
+  #log li .time { float: right; color: var(--muted); }
+  #empty { padding: 24px; color: white; border: 2px dashed rgba(255,255,255,.65); border-radius: 14px; text-align: center; }
+
+  @media (max-width: 520px) {
+    .chain { gap: 6px; }
+    .node { min-width: 64px; padding: 12px 6px; font-size: 16px; }
+    .arrow { font-size: 16px; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>RBX 메시 릴레이</h1>
+    <span id="connection">연결 중</span>
+  </header>
+
+  <section class="chain" id="chain">
+    <div class="node" data-role="A">A<span class="sub">시작</span></div>
+    <span class="arrow">&rarr;</span>
+    <div class="node" data-role="B">B<span class="sub">중계</span></div>
+    <span class="arrow">&rarr;</span>
+    <div class="node" data-role="C">C<span class="sub">중계</span></div>
+    <span class="arrow">&rarr;</span>
+    <div class="node" data-role="D">D<span class="sub">MQTT</span></div>
+  </section>
+
+  <div class="section-head">
+    <h2>수신 이벤트</h2>
+    <span id="eventCount">0건</span>
+  </div>
+  <ul id="log"></ul>
+  <p id="empty">아직 A에서 전달된 "bye" 이벤트가 없습니다. A의 시리얼 모니터에서 bye를 입력하세요.</p>
+</main>
+
+<script>
+const params = new URLSearchParams(location.search)
+const host = params.get('host') || location.hostname || '127.0.0.1'
+const brokerUrl = `ws://${host}:9001`
+const TOPIC = 'mesh/RBX/event'
+
+const connection = document.getElementById('connection')
+const chain = document.getElementById('chain')
+const log = document.getElementById('log')
+const eventCount = document.getElementById('eventCount')
+const empty = document.getElementById('empty')
+
+let count = 0
+
+const client = mqtt.connect(brokerUrl, { reconnectPeriod: 1500 })
+
+client.on('connect', () => {
+  connection.textContent = `온라인 · ${brokerUrl}`
+  connection.className = 'online'
+  client.subscribe(TOPIC)
+})
+
+client.on('close', () => {
+  connection.textContent = '브로커 연결 끊김'
+  connection.className = ''
+})
+
+client.on('error', error => {
+  connection.textContent = `연결 오류 · ${error.message}`
+})
+
+client.on('message', (topic, payload) => {
+  if (topic !== TOPIC) return
+  let data
+  try {
+    data = JSON.parse(payload.toString())
+  } catch {
+    return
+  }
+  if (!data || typeof data.path !== 'string') return
+  addEvent(data)
+  flashChain(data.path)
+})
+
+function flashChain(path) {
+  const roles = path.split('')
+  for (const el of chain.querySelectorAll('.node')) {
+    const role = el.dataset.role
+    if (roles.includes(role)) {
+      el.classList.add('hit')
+      setTimeout(() => el.classList.remove('hit'), 900)
+    }
+  }
+}
+
+function addEvent(data) {
+  count += 1
+  eventCount.textContent = `${count}건`
+  empty.style.display = 'none'
+
+  const item = document.createElement('li')
+  const time = new Date().toLocaleTimeString()
+  item.innerHTML = `<span class="time">${time}</span>` +
+    `<span class="path">${escapeHtml(data.path)}</span> · ` +
+    `<span class="msg">${escapeHtml(data.message ?? '')}</span>`
+  log.prepend(item)
+  while (log.children.length > 20) log.lastElementChild.remove()
+}
+
+function escapeHtml(str) {
+  return String(str).replace(/[&<>"']/g, ch => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[ch]))
+}
+</script>
+</body>
+</html>
